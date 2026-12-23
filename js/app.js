@@ -364,6 +364,7 @@
 
     const askStep = modal.querySelector('[data-step="ask"]');
     const doneStep = modal.querySelector('[data-step="done"]');
+    const fallbackLink = document.getElementById("project-whatsapp-link");
     const WA_NUMBER = "989304140872";
 
     const open = () => {
@@ -407,6 +408,7 @@
         "مدل سایت مورد نظر:\n" +
         text;
       const url = `https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(message)}`;
+      if (fallbackLink) fallbackLink.href = url;
       window.open(url, "_blank", "noopener,noreferrer");
 
       if (askStep) askStep.hidden = true;
