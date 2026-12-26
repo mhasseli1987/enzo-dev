@@ -1,5 +1,7 @@
 (() => {
-  gsap.registerPlugin(ScrollTrigger);
+  // The static page and contact path do not depend on the animation runtime.
+  const { gsap, ScrollTrigger, Lenis } = window;
+  if (!gsap || !ScrollTrigger) return;
 
   const FRAME_DIR = "frames/";
   // Full ping-pong on disk — every frame for micro-step scrub
@@ -18,7 +20,8 @@
   const scrollContainer = document.getElementById("scroll-container");
   const heroSection = document.querySelector(".hero-standalone");
   const overlay = document.getElementById("dark-overlay");
-  const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+  const ctx = canvas?.getContext("2d", { alpha: false, desynchronized: true });
+  if (!ctx || !scrollContainer || !heroSection || !canvasWrap || !overlay) return;
 
   let frames = [];
   let currentFrame = -1;
@@ -31,9 +34,15 @@
   let scrubRaf = 0;
 
   // Soft Lenis: each wheel tick moves less distance → finer frames
-  const lenis = prefersReducedMotion
-    ? null
-    : new Lenis({
+  let lenis = null;
+  let lenisTick = null;
+  let motionContext = null;
+  let stopLoading = false;
+
+  function initLenis() {
+    if (prefersReducedMotion || typeof Lenis !== "function") return;
+    try {
+      lenis = new Lenis({
         duration: 1.35,
         easing: (t) => Math.min(1, 1.001 - Math.pow(2, -10 * t)),
         smoothWheel: true,
@@ -43,11 +52,16 @@
         syncTouchLerp: 0.08,
         lerp: 0.075,
       });
-
-  if (lenis) {
-    lenis.on("scroll", ScrollTrigger.update);
-    gsap.ticker.add((time) => lenis.raf(time * 1000));
-    gsap.ticker.lagSmoothing(0);
+      lenis.on("scroll", ScrollTrigger.update);
+      lenisTick = (time) => lenis.raf(time * 1000);
+      gsap.ticker.add(lenisTick);
+      gsap.ticker.lagSmoothing(0);
+    } catch (error) {
+      if (lenisTick) gsap.ticker.remove(lenisTick);
+      lenis?.destroy();
+      lenis = null;
+      lenisTick = null;
+    }
   }
 
   function setProgress(loaded, total) {
@@ -155,8 +169,17 @@
     return new Promise((resolve) => {
       const img = new Image();
       img.decoding = "async";
-      img.onload = () => resolve(img);
-      img.onerror = () => resolve(null);
+      const finish = (result) => {
+        clearTimeout(timeout);
+        img.onload = img.onerror = null;
+        resolve(result);
+      };
+      const timeout = setTimeout(() => {
+        finish(null);
+        img.removeAttribute("src");
+      }, 4000);
+      img.onload = () => finish(img);
+      img.onerror = () => finish(null);
       img.src = src;
     });
   }
@@ -178,7 +201,8 @@
 
     const first = READY_AT;
     await Promise.all(Array.from({ length: first }, (_, i) => loadOne(i)));
-    if (frames[0]) {
+    if (frames.filter(Boolean).length < Math.min(12, SOURCE_FRAMES)) return false;
+    if (nearestLoadedFrame(0) >= 0) {
       drawFrame(0);
       currentFrame = 0;
       smoothFrameF = 0;
@@ -190,7 +214,7 @@
     // Continue remaining frames without blocking the site
     const continueLoad = async () => {
       const batch = isMobile() ? 8 : 16;
-      for (let start = first; start < SOURCE_FRAMES; start += batch) {
+      for (let start = first; start < SOURCE_FRAMES && !stopLoading; start += batch) {
         const end = Math.min(start + batch, SOURCE_FRAMES);
         await Promise.all(
           Array.from({ length: end - start }, (_, j) => loadOne(start + j))
@@ -199,7 +223,7 @@
     };
     continueLoad().catch(() => {});
 
-    return frames.filter(Boolean).length >= Math.min(12, SOURCE_FRAMES);
+    return true;
   }
 
   function positionSections() {
@@ -353,74 +377,12 @@
     });
   }
 
-  function initProjectModal() {
-    const modal = document.getElementById("project-modal");
-    const openBtn = document.getElementById("start-project-btn");
-    const navContact = document.getElementById("nav-contact-btn");
-    const waContact = document.getElementById("contact-whatsapp-btn");
-    const submitBtn = document.getElementById("project-submit");
-    const brief = document.getElementById("project-brief");
-    if (!modal || !submitBtn || !brief) return;
-
-    const askStep = modal.querySelector('[data-step="ask"]');
-    const doneStep = modal.querySelector('[data-step="done"]');
-    const fallbackLink = document.getElementById("project-whatsapp-link");
-    const WA_NUMBER = "989304140872";
-
-    const open = () => {
-      modal.hidden = false;
-      document.body.style.overflow = "hidden";
-      if (askStep) askStep.hidden = false;
-      if (doneStep) doneStep.hidden = true;
-      brief.value = "";
-      setTimeout(() => brief.focus(), 50);
-    };
-
-    const close = () => {
-      modal.hidden = true;
-      document.body.style.overflow = "";
-    };
-
-    openBtn?.addEventListener("click", open);
-    navContact?.addEventListener("click", (e) => {
-      e.preventDefault();
-      open();
-    });
-    waContact?.addEventListener("click", open);
-    modal.querySelectorAll("[data-close-modal]").forEach((el) => {
-      el.addEventListener("click", close);
-    });
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !modal.hidden) close();
-    });
-
-    submitBtn.addEventListener("click", () => {
-      const text = brief.value.trim();
-      if (!text) {
-        brief.focus();
-        brief.classList.add("is-invalid");
-        return;
-      }
-      brief.classList.remove("is-invalid");
-
-      const message =
-        "سلام، از طریق سایت ENZO.DEV پیام می‌دهم.\n\n" +
-        "مدل سایت مورد نظر:\n" +
-        text;
-      const url = `https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(message)}`;
-      if (fallbackLink) fallbackLink.href = url;
-      window.open(url, "_blank", "noopener,noreferrer");
-
-      if (askStep) askStep.hidden = true;
-      if (doneStep) doneStep.hidden = false;
-    });
-  }
-
   function initCounters() {
     document.querySelectorAll(".stat-number").forEach((el) => {
       const target = parseFloat(el.dataset.value);
       const decimals = parseInt(el.dataset.decimals || "0", 10);
       const obj = { val: 0 };
+      el.textContent = "0";
       gsap.to(obj, {
         val: target,
         duration: prefersReducedMotion ? 0.01 : 1.6,
@@ -439,31 +401,56 @@
     });
   }
 
-  async function init() {
-    resizeCanvas();
-    window.addEventListener("resize", () => {
-      resizeCanvas();
-      positionSections();
-      ScrollTrigger.refresh();
-    });
-
-    const ok = await preloadFrames();
-    if (!ok) {
-      loaderPercent.textContent = "فریم پیدا نشد";
-      return;
+  function useStaticPage() {
+    document.body.classList.remove("motion-loading", "motion-ready");
+    stopLoading = true;
+    if (scrubRaf) cancelAnimationFrame(scrubRaf);
+    try { motionContext?.revert(); } catch (_) { /* keep static content visible */ }
+    if (lenisTick) gsap.ticker.remove(lenisTick);
+    try { lenis?.destroy(); } catch (_) { /* use native scrolling */ }
+    for (const el of [heroSection, canvasWrap, overlay, ...document.querySelectorAll(".scroll-section, .marquee-wrap, .marquee-text")]) {
+      el.removeAttribute("style");
     }
+    document.querySelectorAll(".stat-number").forEach((el) => {
+      el.textContent = el.dataset.value;
+    });
+  }
 
-    loader.classList.add("is-done");
-    window.scrollTo(0, 0);
-    if (lenis) lenis.scrollTo(0, { immediate: true });
+  async function init() {
+    // Opt into the original loader only when the runtime is present. The static
+    // page is usable even if external scripts are blocked before this code runs.
+    if (window.scrollY !== 0 || !document.getElementById("project-modal")?.hidden) return;
+    document.body.classList.add("motion-loading");
+    try {
+      gsap.registerPlugin(ScrollTrigger);
+      resizeCanvas();
+      if (!(await preloadFrames())) {
+        useStaticPage();
+        return;
+      }
+      document.body.classList.add("motion-ready");
+      initLenis();
+      window.scrollTo(0, 0);
+      if (lenis) lenis.scrollTo(0, { immediate: true });
 
-    positionSections();
-    setupSectionDrivers();
-    initCounters();
-    initNavScroll();
-    initProjectModal();
-    initMasterScroll();
-    ScrollTrigger.refresh();
+      motionContext = gsap.context(() => {});
+      motionContext.add(() => {
+        positionSections();
+        setupSectionDrivers();
+        initCounters();
+        initMasterScroll();
+        ScrollTrigger.refresh();
+      });
+      initNavScroll();
+      window.addEventListener("resize", () => {
+        resizeCanvas();
+        positionSections();
+        ScrollTrigger.refresh();
+      });
+      document.body.classList.remove("motion-loading");
+    } catch (error) {
+      useStaticPage();
+    }
   }
 
   init();
