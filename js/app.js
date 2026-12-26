@@ -25,6 +25,7 @@
 
   let frames = [];
   let currentFrame = -1;
+  let paintedFrame = -1;
   let bgColor = "#07060b";
   let sectionDrivers = [];
 
@@ -106,6 +107,7 @@
     if (resolved < 0) return;
     const img = frames[resolved];
     if (!img) return;
+    paintedFrame = resolved;
     const cw = window.innerWidth;
     const ch = window.innerHeight;
     const iw = img.naturalWidth || img.width;
@@ -177,7 +179,7 @@
       const timeout = setTimeout(() => {
         finish(null);
         img.removeAttribute("src");
-      }, 4000);
+      }, 15000);
       img.onload = () => finish(img);
       img.onerror = () => finish(null);
       img.src = src;
@@ -186,43 +188,69 @@
 
   async function preloadFrames() {
     frames = new Array(SOURCE_FRAMES).fill(null);
+    // Start near the hero, then sample the entire scroll story so changing
+    // scroll position early doesn't leave the car stuck on the first pose.
+    const initial = [0, 1, 2, 3, 4, 5, 6, 7, 48, 96, 144, 192, 240, 288, 336, SOURCE_FRAMES - 1];
+    const initialSet = new Set(initial);
     let loaded = 0;
-    // Unlock UI after a small head start — rest loads in background
-    const READY_AT = Math.min(isMobile() ? 18 : 24, SOURCE_FRAMES);
+    let settled = 0;
+    let softExpired = false;
     let unlocked = false;
+    let resolveReady;
+    const ready = new Promise((resolve) => { resolveReady = resolve; });
+    const softTimeout = setTimeout(() => {
+      softExpired = true;
+      // Make contact and static content usable while slow images continue.
+      document.body.classList.remove("motion-loading");
+      if (loaded > 0) resolveReady(true);
+    }, 4000);
 
-    const loadOne = async (i) => {
+    const loadOne = async (i, isInitial = false) => {
       const path = `${FRAME_DIR}frame_${String(i + 1).padStart(4, "0")}.webp`;
-      frames[i] = await loadImage(path);
-      loaded += 1;
-      if (!unlocked) setProgress(loaded, READY_AT);
-      else setProgress(SOURCE_FRAMES, SOURCE_FRAMES);
+      const img = await loadImage(path);
+      if (stopLoading) return;
+      frames[i] = img;
+      if (img) {
+        if (isInitial) loaded += 1;
+        // If a better frame arrives after scrolling has settled, redraw it.
+        if (document.body.classList.contains("motion-ready") && currentFrame >= 0 &&
+            (paintedFrame < 0 || Math.abs(i - currentFrame) < Math.abs(paintedFrame - currentFrame))) {
+          drawFrame(currentFrame);
+        }
+      }
+      if (isInitial && !unlocked) {
+        settled += 1;
+        setProgress(settled, initial.length);
+        if (loaded > 0 && (softExpired || (loaded >= 4 && frames.slice(0, 8).some(Boolean)))) {
+          resolveReady(true);
+        }
+      }
     };
 
-    const first = READY_AT;
-    await Promise.all(Array.from({ length: first }, (_, i) => loadOne(i)));
-    if (frames.filter(Boolean).length < Math.min(12, SOURCE_FRAMES)) return false;
-    if (nearestLoadedFrame(0) >= 0) {
-      drawFrame(0);
-      currentFrame = 0;
-      smoothFrameF = 0;
-      targetFrameF = 0;
-    }
+    const pending = Promise.all(initial.map((i) => loadOne(i, true)));
+    pending.then(() => resolveReady(loaded > 0), () => resolveReady(loaded > 0));
+    const ok = await ready;
+    clearTimeout(softTimeout);
+    if (!ok) return false;
     unlocked = true;
+    drawFrame(0);
+    currentFrame = 0;
+    smoothFrameF = 0;
+    targetFrameF = 0;
     setProgress(SOURCE_FRAMES, SOURCE_FRAMES);
 
-    // Continue remaining frames without blocking the site
     const continueLoad = async () => {
-      const batch = isMobile() ? 8 : 16;
-      for (let start = first; start < SOURCE_FRAMES && !stopLoading; start += batch) {
-        const end = Math.min(start + batch, SOURCE_FRAMES);
-        await Promise.all(
-          Array.from({ length: end - start }, (_, j) => loadOne(start + j))
-        );
+      await pending;
+      const batch = isMobile() ? 6 : 12;
+      const remaining = Array.from({ length: SOURCE_FRAMES }, (_, i) => i)
+        .filter((i) => !initialSet.has(i) || !frames[i]);
+      while (remaining.length && !stopLoading) {
+        // Prioritize the visitor's current scroll position, not just frame 1.
+        remaining.sort((a, b) => Math.abs(a - targetFrameF) - Math.abs(b - targetFrameF));
+        await Promise.all(remaining.splice(0, batch).map((i) => loadOne(i)));
       }
     };
     continueLoad().catch(() => {});
-
     return true;
   }
 
@@ -417,10 +445,10 @@
   }
 
   async function init() {
-    // Opt into the original loader only when the runtime is present. The static
-    // page is usable even if external scripts are blocked before this code runs.
-    if (window.scrollY !== 0 || !document.getElementById("project-modal")?.hidden) return;
-    document.body.classList.add("motion-loading");
+    // Early scrolling or an open contact modal must not permanently disable motion.
+    if (window.scrollY === 0 && document.getElementById("project-modal")?.hidden) {
+      document.body.classList.add("motion-loading");
+    }
     try {
       gsap.registerPlugin(ScrollTrigger);
       resizeCanvas();
@@ -428,10 +456,21 @@
         useStaticPage();
         return;
       }
+      const priorY = window.scrollY;
+      const visibleSection = [...document.querySelectorAll(".scroll-section")].find((section) => {
+        const rect = section.getBoundingClientRect();
+        return rect.top <= innerHeight / 2 && rect.bottom >= innerHeight / 2;
+      });
       document.body.classList.add("motion-ready");
+      let scrollY = priorY;
+      if (visibleSection) {
+        const enter = Number(visibleSection.dataset.enter) / 100;
+        const leave = Number(visibleSection.dataset.leave) / 100;
+        scrollY = scrollContainer.offsetTop + (enter + (leave - enter) * 0.3) * Math.max(0, scrollContainer.offsetHeight - innerHeight);
+      }
       initLenis();
-      window.scrollTo(0, 0);
-      if (lenis) lenis.scrollTo(0, { immediate: true });
+      window.scrollTo(0, scrollY);
+      if (lenis) lenis.scrollTo(scrollY, { immediate: true });
 
       motionContext = gsap.context(() => {});
       motionContext.add(() => {
